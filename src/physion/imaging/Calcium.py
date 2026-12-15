@@ -17,7 +17,7 @@ ROI_TO_NEUROPIL_INCLUSION_FACTOR_METRIC = 'mean' # either 'mean' or 'std'
 METHOD = 'percentile' # either 'minimum', 'percentile', 'sliding_minimum', 'sliding_percentile', 'hamming', 'sliding_minmax'
 T_SLIDING = 300. # seconds (used only if METHOD= 'sliding_minimum' | 'sliding_percentile' | 'hamming' | 'sliding_minmax')
 PERCENTILE = 10. # for baseline (used only if METHOD= 'percentile' | 'sliding_percentile' | 'hamming')
-NEUROPIL_CORRECTION_FACTOR = 0.8 # fraction of neuropil substracted to fluorescence
+NEUROPIL_CORRECTION_FACTOR = 0.7 # fraction of neuropil substracted to fluorescence
 
 # -------------------------------------------------------------------------- #
 ##############################################################################

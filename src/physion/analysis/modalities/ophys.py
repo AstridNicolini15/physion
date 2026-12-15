@@ -360,9 +360,9 @@ class OphysMixin:
 
         # 1) all ROIs, from the raw data (removes the previous selection)
         self.initialize_ROIs()
-        for quantity in OPHYS_QUANTITIES+['neuropil_correction_factors']:
-            if quantity not in ['rawFluo', 'neuropil'] and hasattr(self, quantity):
-                delattr(self, quantity)
+        #for quantity in OPHYS_QUANTITIES+['neuropil_correction_factors']:
+            #if quantity not in ['rawFluo', 'neuropil'] and hasattr(self, quantity):
+                #delattr(self, quantity)
         self.build_rawFluo(specific_time_sampling=specific_time_sampling,
                            interpolation=interpolation,
                            verbose=verbose)
@@ -380,10 +380,7 @@ class OphysMixin:
                         np.min(self.neuropil_correction_factors), np.max(self.neuropil_correction_factors)))
         else:
             self.neuropil_correction_factors = np.ones(self.nROIs)*neuropil_correction_factor
-            print('neuropil correction factors computed: %.2f +/- %.2f (min: %.2f, max: %.2f)' %\
-                    (np.mean(self.neuropil_correction_factors), np.std(self.neuropil_correction_factors),
-                    np.min(self.neuropil_correction_factors), np.max(self.neuropil_correction_factors)))
-
+            
         # 3) neuropil correction
         self.build_correctedFluo(neuropil_correction_factor=self.neuropil_correction_factors,
                                  verbose=verbose)
@@ -423,7 +420,7 @@ class OphysMixin:
         if hasattr(self, quantity): 
 
             self.quantity_Deconvolved = quantity
-            self.t_Deconvolved = self.t_dFoF
+            self.t_Deconvolved = getattr(self, 't_' + quantity)
 
             # time interval of the signal (possibly resampled)
             dt = self.t_Deconvolved[1]-self.t_Deconvolved[0]
