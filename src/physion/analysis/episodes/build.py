@@ -6,6 +6,8 @@ from scipy.interpolate import interp1d
 from physion.analysis import stat_tools
 from physion.visual_stim import stimuli
 from physion.visual_stim.build import get_default_params
+from physion.visual_stim.stimuli.images import FROM_RECORDING, IMAGE_KEY
+from physion.visual_stim.stimuli.legacy_images import legacy_stim, is_unset
 import physion.analysis.episodes as episodes
 from .trial_statistics import pre_post_statistics,\
         stat_test_for_evoked_responses, reliability
@@ -148,16 +150,28 @@ class EpisodeData:
             print('  Number of episodes over the whole recording: %i/%i (with protocol condition)' % (np.sum(self.protocol_cond_in_full_data), len(self.protocol_cond_in_full_data)))
             print('  building episodes with %i modalities [...]' % len(quantities))
 
+        # the episode parameters: the stimulus series with one value per episode
+        #   (skipping the frame-level series, e.g. "Visual-Stim-Frames")
+        nEpisodes = full_data.nwbfile.stimulus['time_start'].data.shape[0]
+        episode_keys = [key for key in full_data.nwbfile.stimulus.keys()
+                if (len(full_data.nwbfile.stimulus[key].data.shape)==2) and\
+                    (full_data.nwbfile.stimulus[key].data.shape[0]==nEpisodes)]
+
         # find the parameter(s) varied within that specific protocol
         self.varied_parameters, self.fixed_parameters =  {}, {}
 
-        for key in full_data.nwbfile.stimulus.keys():
+        for key in episode_keys:
             if key not in ['frame_run_type', 'index', 'protocol_id',
                            'time_duration', 'time_start',
                            'time_start_realigned', 'time_stop',
                            'time_stop_realigned', 'interstim',
                            'protocol-name', 'OptogeneticSeries']:
-                unique = np.sort(np.unique(full_data.nwbfile.stimulus[key].data[self.protocol_cond_in_full_data,0]))
+                data = full_data.nwbfile.stimulus[key].data
+                # only episode parameters: one value per episode, shape (Nepisodes, 1)
+                #   (skips per-frame signals, e.g. "Visual-Stim-Flags", "Visual-Stim-Frames", "Visual-Stim-Square")
+                if (len(data.shape)!=2) or (data.shape[0]!=len(self.protocol_cond_in_full_data)):
+                    continue
+                unique = np.sort(np.unique(data[self.protocol_cond_in_full_data,0]))
                 if len(unique)>1:
                     self.varied_parameters[key] = unique
                 elif len(unique)==1:
@@ -216,7 +230,7 @@ class EpisodeData:
 
 
         # adding the parameters
-        for key in full_data.nwbfile.stimulus.keys():
+        for key in episode_keys:
             setattr(self, key, [])
 
         for q in QUANTITIES:
@@ -267,14 +281,14 @@ class EpisodeData:
                 # only succesful episodes in all modalities
                 for quantity, response in zip(QUANTITIES, RESPS):
                     getattr(self, quantity).append(response)
-                for key in full_data.nwbfile.stimulus.keys():
+                for key in episode_keys:
                     try:
                         getattr(self, key).append(full_data.nwbfile.stimulus[key].data[iEp,0])
                     except (IndexError, ValueError, TypeError) as be:
                         pass # we skip thise variable
 
         # transform stim params to np.array
-        for key in full_data.nwbfile.stimulus.keys():
+        for key in episode_keys:
             setattr(self, key, np.array(getattr(self, key)))
 
         for q in QUANTITIES:
@@ -297,20 +311,21 @@ class EpisodeData:
         
         single-episode responses can have different shapes
         e.g. 
-            self.pupil_diameter.shape() = (Nepisodes, Ntimestamps)
+            self.pupil.shape() = (Nepisodes, Ntimestamps)
             self.dFoF.shape() = (Nepisodes, Nrois, Ntimestamps)
 
         index can be either a index, an array of indices or None (default: then all indices)
         """
-
+        if quantity is None:
+                    if len(self.quantities)>1:
+                        print('\n there are several modalities in that episode')
+                        print('     -> need to define the desired quantity, here taking: "%s"' % self.quantities[0])
+                    quantity = self.quantities[0]
+                    
         if index is None:
             index = np.arange(getattr(self, quantity).shape[1])
             
-        if quantity is None:
-            if len(self.quantities)>1:
-                print('\n there are several modalities in that episode')
-                print('     -> need to define the desired quantity, here taking: "%s"' % self.quantities[0])
-            quantity = self.quantities[0]
+        
 
         if episode_cond is None:
             # by default all True
@@ -394,12 +409,20 @@ class EpisodeData:
                          iEp=0,
                          ax=None,
                          force_degree=False,
+                         stim_keys=None,
                          **args):
         """
+        stim_keys: parameters defining the stimulus for the "Stim.k"
+                   placeholder numbering (see stim_index)
         ###########################################################
         we rebuild an artificial **single stimulus** protocol 
             for the stimulus parameters of that episode
 
+
+        legacy files (protocol given as a json path, stimulus parameters not
+        stored in the NWB file), or legacy stimuli whose images are not
+        available: the picture can not be rebuilt
+            -> grey placeholder labelled "Stim.k" (see stim_index)
         """
         stim_data = {'no-window':True,
                      'Screen' : self.data.metadata['Screen']}
@@ -407,35 +430,125 @@ class EpisodeData:
         if 'Stimulus' in self.data.metadata:
             # single protocol
             stim_data['Stimulus'] = self.data.metadata['Stimulus']
-        else:
+        elif 'Protocol-%i-Stimulus' % (self.protocol_id+1) in self.data.metadata:
             # means multi-protocol
             stim_data['Stimulus'] = self.data.metadata['Protocol-%i-Stimulus' % (self.protocol_id+1)]
+        else:
+            return self.plot_stim_placeholder(iEp, ax=ax, stim_keys=stim_keys)
+
+        stim_class = getattr(getattr(stimuli,
+                                     stim_data['Stimulus'].replace('-','_')),
+                             'stim')
+        legacy = issubclass(stim_class, legacy_stim)
 
         default_params = get_default_params(stim_data['Stimulus'])
         # replacing the default params with those of this episode
         for key in default_params:
             if key in self.varied_parameters:
                 stim_data[key] = getattr(self, key)[iEp]
+            elif legacy and hasattr(self, key) and is_unset(getattr(self, key)[iEp]):
+                # former recordings: parameter not set at the time (e.g. no
+                # "radius" -> full-field), not the default of the current code
+                stim_data[key] = getattr(self, key)[iEp]
             elif 'Protocol-%i-%s' % (self.protocol_id+1, key) in self.data.metadata:
                 stim_data[key] = self.data.metadata['Protocol-%i-%s' % (self.protocol_id+1, key)]
+            elif hasattr(self, key) and not is_unset(getattr(self, key)[iEp]):
+                # value of the episode stored in the NWB file, e.g. old protocols
+                # giving fixed parameters as ranges ("radius-1", "radius-2", "N-radius":0)
+                stim_data[key] = getattr(self, key)[iEp]
             elif key in self.data.metadata:
                 stim_data[key] = self.data.metadata[key]
+
+        # "images" stimuli: all the image files of the protocol ("Image-ID-<k>":"<filename>"),
+        #   not only those of the default parameters (Image-ID=k is the k-th file)
+        #   (single protocol: "Image-ID-<k>", multi-protocol: "Protocol-<i>-Image-ID-<k>")
+        prefix = '' if 'Stimulus' in self.data.metadata else\
+                    'Protocol-%i-' % (self.protocol_id+1)
+        for key, val in self.data.metadata.items():
+            if key.startswith(prefix) and IMAGE_KEY.match(key[len(prefix):]) and\
+                    isinstance(val, str):
+                stim_data[key[len(prefix):]] = val
 
         if force_degree:
             stim_data['units'] = 'deg'
         stim_data['Presentation'] = 'Single-Stimulus'
 
         # we generate a new visual_stim object from this single episode info
-        visual_stim = getattr(\
-                         getattr(\
-                                stimuli,\
-                                    stim_data['Stimulus'].replace('-','_')),
-                                              'stim')(stim_data)
+        #   stimuli displaying images (natural images, legacy or not): the image
+        #   files can be missing -> images stored in the NWB file (FROM_RECORDING)
+        with_images = hasattr(stim_class, 'set_stored_images')
+        if with_images:
+            stim_data[FROM_RECORDING] = True
+        try:
+            visual_stim = stim_class(stim_data)
+            if with_images and (visual_stim.NIarray is None):
+                visual_stim.set_stored_images(\
+                        self.data.get_stored_images(self.protocol_id))
+            # some stimuli enumerate their own episodes whatever the parameters given
+            #   (e.g. "images": "Image-ID" over 1..N) -> episode 0 forced to this episode
+            for key in self.varied_parameters:
+                if (key in visual_stim.experiment) and\
+                        (len(visual_stim.experiment[key])>0):
+                    visual_stim.experiment[key][0] = getattr(self, key)[iEp]
+            # we use the plot_stim_picture method from visual stim
+            visual_stim.plot_stim_picture(0, ax=ax, **args)
+        except (ValueError, FileNotFoundError) as e:
+            # e.g. legacy natural images ("natural-image", read-only) whose
+            # images are not stored in the NWB file: no picture, placeholder
+            print(' [!!] stimulus picture not available (%s) -> "Stim.%i" placeholder'
+                  % (str(e).strip()[:80], self.stim_index(iEp, stim_keys)))
+            if ax is not None:
+                ax.cla()
+            return self.plot_stim_placeholder(iEp, ax=ax, stim_keys=stim_keys)
 
-        # we use the plot_stim_picture method from visual stim
-        visual_stim.plot_stim_picture(0, ax=ax, **args)
-        
         return 0
+
+    def stim_index(self, iEp, keys=None):
+        """
+        1-based index of the stimulus of episode iEp among the distinct
+        stimuli of the protocol (combinations of the varied parameters,
+        "repeat" excluded), in increasing order of the parameter values
+        """
+        if keys is None:
+            keys = [k for k in self.varied_parameters if k!='repeat']
+        if len(keys)==0:
+            return 1
+        params = np.array([getattr(self, k) for k in keys]).T
+        unique = np.unique(params, axis=0)
+        return 1+int(np.flatnonzero((unique==params[iEp]).all(axis=1))[0])
+
+    def plot_stim_placeholder(self, iEp=0, ax=None, fontsize=None, stim_keys=None):
+        """
+        grey screen labelled "Stim.k" (k = stim_index),
+        when the stimulus picture can not be rebuilt
+
+        fontsize: None -> fitted to the axis width (e.g. small insets)
+        """
+        if ax is None:
+            import matplotlib.pylab as plt
+            fig, ax = plt.subplots(1, figsize=(4, 4*9/16.))
+        ax.imshow(np.full((9, 16), 0.5), cmap='gray', vmin=0, vmax=1,
+                  origin='lower', extent=(0, 16, 0, 9))
+        label = 'Stim.%i' % self.stim_index(iEp, stim_keys)
+        if fontsize is not None:
+            ax.annotate(label, (8, 4.5), ha='center', va='center',
+                        color='k', fontsize=fontsize)
+        else:
+            # label drawn as a path in data coordinates: 80% of the screen
+            # width whatever the axis size (e.g. small insets)
+            from matplotlib.textpath import TextPath
+            from matplotlib.patches import PathPatch
+            from matplotlib.transforms import Affine2D
+            path = TextPath((0, 0), label, size=1)
+            ext = path.get_extents()
+            scale = 0.8*16/ext.width
+            transform = Affine2D().translate(-ext.x0-ext.width/2.,
+                                             -ext.y0-ext.height/2.)\
+                                  .scale(scale).translate(8, 4.5)
+            ax.add_patch(PathPatch(transform.transform_path(path),
+                                   color='k', lw=0))
+        ax.axis('off')
+        return ax
     
     def episode_filename(self, folder):
         return os.path.join(folder, '%s-protocol_id-%i.npy' %\

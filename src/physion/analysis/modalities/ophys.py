@@ -93,7 +93,6 @@ class OphysMixin:
         self.planeID = planeID[self.valid_roiIndices]
         self.redcell= redcell[self.valid_roiIndices]
 
-
     def set_valid_roiIndices(self,
                              roi_to_neuropil_fluo_inclusion_factor=ROI_TO_NEUROPIL_INCLUSION_FACTOR,
                              roi_to_neuropil_fluo_inclusion_factor_metric=ROI_TO_NEUROPIL_INCLUSION_FACTOR_METRIC,
@@ -161,6 +160,7 @@ class OphysMixin:
             else:
                 raise ValueError('roi_to_neuropil_fluo_inclusion_factor_metric must be'+\
                                  ' either "mean" or "std"')
+
             apply_criterion(fluo>roi_to_neuropil_fluo_inclusion_factor*neuropil,
                             'fluo (%s) > %.2f x neuropil' % (roi_to_neuropil_fluo_inclusion_factor_metric,
                                                              roi_to_neuropil_fluo_inclusion_factor))
@@ -217,7 +217,6 @@ class OphysMixin:
             # then we update the timestamps
             self.t_rawFluo= specific_time_sampling
 
-
     def build_neuropil(self,
                        specific_time_sampling=None,
                        interpolation='linear',
@@ -263,6 +262,9 @@ class OphysMixin:
         elif computed_neuropil_fact_method == 'allen':
             self.neuropil_correction_factors = compute_neuropil_factor_allen(self.rawFluo, self.neuropil,
                                                         **kwargs)
+        else:
+            raise ValueError('method "%s" for the neuropil correction factors not recognized (either "slope" or "allen")' %\
+                                computed_neuropil_fact_method)
 
     def build_correctedFluo(self,
                             specific_time_sampling=None, interpolation='linear',
@@ -298,6 +300,10 @@ class OphysMixin:
         else:
             self.neuropil_correction_factor = factor
             self.correctedFluo = self.rawFluo-factor[:, np.newaxis]*self.neuropil
+        
+        #keep same sampling as rawFluo
+        setattr(self, 't_correctedFluo', 
+                getattr(self, 't_rawFluo'))
 
     def build_F0(self,
                  method=METHOD,
@@ -321,6 +327,7 @@ class OphysMixin:
     def build_dFoF(self,
                    neuropil_correction_factor=NEUROPIL_CORRECTION_FACTOR,
                    computed_neuropil_fact_method=None,
+                   with_computed_neuropil_fact=False,
                    keep_rois_with_neuropil_factor_in=None,
                    method_for_F0=METHOD,
                    percentile=PERCENTILE,
@@ -337,9 +344,11 @@ class OphysMixin:
 
         1) rawFluo and neuropil, of all ROIs (optionally resampled)
                         -> build_rawFluo, build_neuropil
-        2) neuropil correction factor of each ROI: computed if with_computed_neuropil_fact
+        2) neuropil correction factor of each ROI: computed if computed_neuropil_fact_method
+                is "slope" (lower envelope of rawFluo vs neuropil) or "allen" (Allen Institute)
                         -> build_neuropil_correction_factors
                 otherwise the same "neuropil_correction_factor" for all ROIs
+                (former argument: with_computed_neuropil_fact=True <=> "slope")
         3) correctedFluo = rawFluo - neuropil_correction_factor x neuropil
                 (with the factor of each ROI)
                         -> build_correctedFluo
@@ -372,6 +381,8 @@ class OphysMixin:
         self.t_dFoF = self.t_rawFluo
         
         # 2) neuropil correction factor of each ROI
+        if with_computed_neuropil_fact and not computed_neuropil_fact_method:
+            computed_neuropil_fact_method = 'slope'
         if computed_neuropil_fact_method:
             self.build_neuropil_correction_factors(computed_neuropil_fact_method)
             if verbose:
@@ -380,7 +391,9 @@ class OphysMixin:
                         np.min(self.neuropil_correction_factors), np.max(self.neuropil_correction_factors)))
         else:
             self.neuropil_correction_factors = np.ones(self.nROIs)*neuropil_correction_factor
-            
+            if verbose:
+                print('neuropil correction factor: %.2f (same for all ROIs)' % neuropil_correction_factor)
+
         # 3) neuropil correction
         self.build_correctedFluo(neuropil_correction_factor=self.neuropil_correction_factors,
                                  verbose=verbose)
@@ -420,7 +433,7 @@ class OphysMixin:
         if hasattr(self, quantity): 
 
             self.quantity_Deconvolved = quantity
-            self.t_Deconvolved = getattr(self, 't_' + quantity)
+            self.t_Deconvolved = self.t_rawFluo
 
             # time interval of the signal (possibly resampled)
             dt = self.t_Deconvolved[1]-self.t_Deconvolved[0]
